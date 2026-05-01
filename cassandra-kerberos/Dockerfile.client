@@ -1,0 +1,19 @@
+FROM python:3.11-slim
+
+RUN apt-get update && apt-get install -y \
+    krb5-user \
+    libkrb5-dev \
+    libsasl2-dev \
+    libsasl2-modules-gssapi-mit \
+    gcc \
+    git \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN pip install --no-cache-dir \
+    cassandra-driver \
+    kerberos \
+    "git+https://github.com/thobbs/pure-sasl.git"
+
+COPY config/krb5.conf /etc/krb5.conf
+
+CMD ["tail", "-f", "/dev/null"]

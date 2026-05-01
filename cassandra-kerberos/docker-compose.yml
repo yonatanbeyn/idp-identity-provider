@@ -1,0 +1,50 @@
+services:
+
+  cassandra:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: cassandra-kerberized
+    hostname: cassandra.corp.local
+    environment:
+      CASSANDRA_CLUSTER_NAME: KerberosCluster
+      HEAP_NEWSIZE: 128M
+      MAX_HEAP_SIZE: 512M
+    volumes:
+      - ./keytabs/cassandra.keytab:/etc/cassandra/cassandra.keytab
+      - cassandra_data:/var/lib/cassandra
+    networks:
+      kerberos-net:
+        aliases:
+          - cassandra.corp.local
+    ports:
+      - "9042:9042"
+    healthcheck:
+      test: ["CMD", "nodetool", "status"]
+      interval: 30s
+      timeout: 15s
+      retries: 10
+      start_period: 120s
+    restart: unless-stopped
+
+  client:
+    build:
+      context: .
+      dockerfile: Dockerfile.client
+    container_name: cassandra-kerberos-client
+    hostname: client.corp.local
+    depends_on:
+      cassandra:
+        condition: service_healthy
+    networks:
+      - kerberos-net
+    restart: unless-stopped
+
+volumes:
+  cassandra_data:
+    driver: local
+
+networks:
+  kerberos-net:
+    external: true
+    name: kerberos-idp_kerberos-net

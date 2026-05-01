@@ -1,0 +1,50 @@
+services:
+
+  kdc:
+    build: .
+    container_name: kerberos-kdc
+    hostname: kdc
+    ports:
+      - "88:88/tcp"
+      - "88:88/udp"
+      - "749:749/tcp"
+    environment:
+      KDC_MASTER_PASSWORD: kdc_master_password
+      ADMIN_PASSWORD: admin_password
+    volumes:
+      - kdc_data:/var/lib/krb5kdc
+    networks:
+      kerberos-net:
+        aliases:
+          - kdc
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "bash", "-c", "pgrep krb5kdc > /dev/null && pgrep kadmind > /dev/null"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+  # Thin client for testing kinit / klist inside the same network
+  client:
+    build: .
+    container_name: kerberos-client
+    hostname: client.corp.local
+    depends_on:
+      kdc:
+        condition: service_started
+    volumes:
+      - ./config/krb5.conf:/etc/krb5.conf:ro
+    networks:
+      - kerberos-net
+    # Override entrypoint — just a shell, no KDC startup
+    entrypoint: ["/bin/bash", "-c", "tail -f /dev/null"]
+    restart: unless-stopped
+
+volumes:
+  kdc_data:
+    driver: local
+
+networks:
+  kerberos-net:
+    driver: bridge
