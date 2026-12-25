@@ -157,6 +157,7 @@ else
   "attributes": {
     "saml.authnstatement": "true",
     "saml.server.signature": "true",
+    "saml.assertion.signature": "true",
     "saml.signature.algorithm": "RSA_SHA256",
     "saml_assertion_consumer_url_post": "https://signin.aws.amazon.com/saml",
     "saml_idp_initiated_sso_url_name": "amazon-aws",
