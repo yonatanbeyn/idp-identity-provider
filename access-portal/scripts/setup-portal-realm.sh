@@ -34,6 +34,12 @@ ADMIN_ROLE="portal-admin"
 PORTAL_ADMIN_USER="${PORTAL_ADMIN_USER:-portaladmin}"
 PORTAL_ADMIN_PASSWORD="${PORTAL_ADMIN_PASSWORD:-Admin@1234!}"
 PORTAL_ADMIN_EMAIL="${PORTAL_ADMIN_EMAIL:-portaladmin@example.com}"
+# true: the admin must choose a new password at first sign-in (so whoever ran
+# this script never knows the real one). Set false for unattended/test setups.
+PORTAL_ADMIN_TEMP_PASSWORD="${PORTAL_ADMIN_TEMP_PASSWORD:-true}"
+# Keycloak SSO session: how long "Sign in to AWS" works without re-entering the password
+SSO_IDLE_SECONDS="${SSO_IDLE_SECONDS:-900}"      # 15 min without activity
+SSO_MAX_SECONDS="${SSO_MAX_SECONDS:-28800}"      # 8 h absolute
 
 RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'; BLUE='\033[0;34m'; NC='\033[0m'
 log()  { echo -e "${GREEN}[✓]${NC} $*"; }
@@ -85,6 +91,9 @@ else
   log "Realm '${REALM}' created."
 fi
 kc PUT "$A" '{
+  "ssoSessionIdleTimeout": '"${SSO_IDLE_SECONDS}"',
+  "ssoSessionMaxLifespan": '"${SSO_MAX_SECONDS}"',
+  "rememberMe": false,
   "displayName": "AWS Access Portal",
   "enabled": true,
   "sslRequired": "none",
@@ -96,7 +105,7 @@ kc PUT "$A" '{
   "resetPasswordAllowed": false,
   "bruteForceProtected": true
 }' >/dev/null
-log "Realm settings applied (self-registration enabled)."
+log "Realm settings applied (self-registration on, SSO idle ${SSO_IDLE_SECONDS}s / max ${SSO_MAX_SECONDS}s)."
 
 # Unmanaged attributes: ADMIN_EDIT lets the portal's service account set awsRoles
 # while users can neither see nor edit it themselves (so no self-granting).
@@ -263,11 +272,15 @@ if [[ -z "$ADMIN_ID" ]]; then
 import json,sys
 print(json.dumps({'username':sys.argv[1],'email':sys.argv[2],'firstName':'Portal','lastName':'Admin',
   'enabled':True,'emailVerified':True,
-  'credentials':[{'type':'password','value':sys.argv[3],'temporary':False}]}))" \
-  "$PORTAL_ADMIN_USER" "$PORTAL_ADMIN_EMAIL" "$PORTAL_ADMIN_PASSWORD")
+  'credentials':[{'type':'password','value':sys.argv[3],'temporary':sys.argv[4]=='true'}]}))" \
+  "$PORTAL_ADMIN_USER" "$PORTAL_ADMIN_EMAIL" "$PORTAL_ADMIN_PASSWORD" "$PORTAL_ADMIN_TEMP_PASSWORD")
   kc POST "$A/users" "$BODY" >/dev/null
   ADMIN_ID=$(kc GET "$A/users?username=${PORTAL_ADMIN_USER}&exact=true" | json "d[0]['id']")
-  log "Admin user '${PORTAL_ADMIN_USER}' created."
+  if [[ "$PORTAL_ADMIN_TEMP_PASSWORD" == "true" ]]; then
+    log "Admin user '${PORTAL_ADMIN_USER}' created (temporary password — must be changed at first sign-in)."
+  else
+    log "Admin user '${PORTAL_ADMIN_USER}' created."
+  fi
 else
   warn "Admin user '${PORTAL_ADMIN_USER}' exists."
 fi
@@ -296,7 +309,8 @@ echo "=================================================================="
 echo -e "${GREEN}Portal realm ready${NC}"
 echo "=================================================================="
 echo "  Realm        : ${REALM}"
-echo "  Admin login  : ${PORTAL_ADMIN_USER} / (PORTAL_ADMIN_PASSWORD)"
+echo "  Admin login  : ${PORTAL_ADMIN_USER} / (PORTAL_ADMIN_PASSWORD)$([[ "$PORTAL_ADMIN_TEMP_PASSWORD" == "true" ]] && echo " — one-time, Keycloak asks for a new one")"
+echo "  More admins  : ./scripts/grant-portal-admin.sh <username>"
 echo "  Register     : users self-register on the portal's login page"
 echo "  AWS SSO URL  : ${KC_URL}/realms/${REALM}/protocol/saml/clients/amazon-aws"
 echo ""

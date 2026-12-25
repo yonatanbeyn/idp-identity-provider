@@ -1,5 +1,9 @@
 server:
   port: 8081
+  servlet:
+    session:
+      # Matches the Keycloak SSO idle timeout (SSO_IDLE_SECONDS in setup-portal-realm.sh)
+      timeout: ${PORTAL_SESSION_TIMEOUT:15m}
 
 spring:
   application:
