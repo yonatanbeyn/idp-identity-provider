@@ -1,0 +1,46 @@
+server:
+  port: 8081
+
+spring:
+  application:
+    name: access-portal
+  datasource:
+    url: ${PORTAL_DB_URL:jdbc:postgresql://localhost:5433/portal}
+    username: ${PORTAL_DB_USER:portal}
+    password: ${PORTAL_DB_PASSWORD:portal_password}
+  jpa:
+    hibernate:
+      ddl-auto: update
+    open-in-view: false
+  security:
+    oauth2:
+      client:
+        registration:
+          keycloak:
+            client-id: ${PORTAL_CLIENT_ID:access-portal}
+            client-secret: ${PORTAL_CLIENT_SECRET}
+            authorization-grant-type: authorization_code
+            scope: openid,profile,email
+        provider:
+          keycloak:
+            issuer-uri: ${KEYCLOAK_URL:http://localhost:8080}/realms/${KEYCLOAK_REALM:aws-portal}
+            user-name-attribute: preferred_username
+
+portal:
+  keycloak:
+    base-url: ${KEYCLOAK_URL:http://localhost:8080}
+    realm: ${KEYCLOAK_REALM:aws-portal}
+    # The portal's own confidential client doubles as a service account
+    # (realm-management: view-users, manage-users) for editing awsRoles.
+    client-id: ${PORTAL_CLIENT_ID:access-portal}
+    client-secret: ${PORTAL_CLIENT_SECRET}
+    # IdP-initiated SSO URL name of the AWS SAML client in this realm
+    aws-sso-url-name: amazon-aws
+    admin-role: portal-admin
+  aws:
+    # Name of the IAM SAML provider registered from this realm's metadata.
+    saml-provider-name: ${AWS_SAML_PROVIDER_NAME:KeycloakPortalIDP}
+    # Optional: set to skip the sts:GetCallerIdentity lookup.
+    account-id: ${AWS_ACCOUNT_ID:}
+    # How long the requestable-role list is cached (seconds).
+    role-cache-seconds: 60

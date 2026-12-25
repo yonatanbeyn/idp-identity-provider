@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html xmlns:th="http://www.thymeleaf.org" xmlns:sec="http://www.thymeleaf.org/extras/spring-security">
+<head th:fragment="head(title)">
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title th:text="${title} + ' · AWS Access Portal'">AWS Access Portal</title>
+  <link rel="stylesheet" th:href="@{/css/app.css}">
+</head>
+<body>
+
+<header th:fragment="nav" class="nav">
+  <a class="brand" th:href="@{/}">AWS Access Portal</a>
+  <nav>
+    <a th:href="@{/}">My access</a>
+    <a sec:authorize="hasRole('portal-admin')" th:href="@{/admin}">Admin</a>
+    <span class="who" th:text="${user?.preferredUsername}">user</span>
+    <form th:action="@{/logout}" method="post" class="inline">
+      <button type="submit" class="link">Sign out</button>
+    </form>
+  </nav>
+</header>
+
+<div th:fragment="flash">
+  <p class="flash ok" th:if="${message}" th:text="${message}"></p>
+  <p class="flash err" th:if="${error}" th:text="${error}"></p>
+</div>
+
+<span th:fragment="status(s)" th:class="'badge ' + ${#strings.toLowerCase(s)}" th:text="${s}">PENDING</span>
+
+</body>
+</html>

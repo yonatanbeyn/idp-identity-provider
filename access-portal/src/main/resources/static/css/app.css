@@ -1,0 +1,39 @@
+:root {
+  --bg: #f6f7f9; --card: #fff; --text: #1d2330; --muted: #6b7280; --line: #e5e7eb;
+  --primary: #2f5fd0; --danger: #c2410c; --ok-bg: #e8f5ec; --ok: #1f6b3a; --err-bg: #fdecea; --err: #9b1c1c;
+}
+* { box-sizing: border-box; }
+body { margin: 0; font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; background: var(--bg); color: var(--text); }
+.nav { display: flex; justify-content: space-between; align-items: center; padding: 12px 24px; background: var(--card); border-bottom: 1px solid var(--line); }
+.nav .brand { font-weight: 600; color: var(--text); text-decoration: none; }
+.nav nav { display: flex; gap: 18px; align-items: center; }
+.nav nav a { color: var(--primary); text-decoration: none; }
+.who { color: var(--muted); }
+main { max-width: 1000px; margin: 24px auto; padding: 0 16px; }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 20px 24px; margin-bottom: 20px; }
+.card h2 { margin: 0 0 12px; font-size: 18px; }
+.count { display: inline-block; min-width: 24px; padding: 0 8px; border-radius: 12px; background: var(--line); font-size: 13px; text-align: center; }
+.muted { color: var(--muted); }
+label { display: block; margin: 12px 0 4px; font-weight: 500; }
+select, textarea, input[type=text] { width: 100%; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; font: inherit; }
+.button { display: inline-block; margin-top: 12px; padding: 8px 14px; border: 1px solid var(--line); border-radius: 6px; background: var(--card); color: var(--text); font: inherit; cursor: pointer; text-decoration: none; }
+.button.primary { background: var(--primary); border-color: var(--primary); color: #fff; }
+.button.danger { background: var(--card); border-color: var(--danger); color: var(--danger); }
+button.link { background: none; border: none; padding: 0; color: var(--primary); font: inherit; cursor: pointer; }
+form.inline { display: inline; }
+form.decide { display: flex; gap: 6px; align-items: center; }
+form.decide input { min-width: 140px; }
+form.decide .button { margin-top: 0; }
+table { width: 100%; border-collapse: collapse; }
+th, td { text-align: left; padding: 8px 6px; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { font-size: 13px; color: var(--muted); font-weight: 500; }
+ul.roles { list-style: none; padding: 0; margin: 0 0 8px; }
+ul.roles li { padding: 6px 0; border-bottom: 1px solid var(--line); display: flex; gap: 12px; align-items: baseline; flex-wrap: wrap; }
+code { font-size: 12.5px; color: var(--muted); }
+.flash { padding: 10px 14px; border-radius: 6px; }
+.flash.ok { background: var(--ok-bg); color: var(--ok); }
+.flash.err { background: var(--err-bg); color: var(--err); }
+.badge { font-size: 12px; padding: 2px 8px; border-radius: 10px; background: var(--line); }
+.badge.pending { background: #fff4d6; color: #8a5a00; }
+.badge.approved { background: var(--ok-bg); color: var(--ok); }
+.badge.rejected, .badge.revoked { background: var(--err-bg); color: var(--err); }

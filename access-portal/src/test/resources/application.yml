@@ -1,0 +1,31 @@
+# Shadows the main application.yml in tests: explicit endpoints, so no OIDC discovery call.
+spring:
+  security:
+    oauth2:
+      client:
+        registration:
+          keycloak:
+            client-id: access-portal
+            client-secret: test
+            authorization-grant-type: authorization_code
+            redirect-uri: "{baseUrl}/login/oauth2/code/{registrationId}"
+            scope: openid,profile,email
+        provider:
+          keycloak:
+            authorization-uri: http://kc.test/auth
+            token-uri: http://kc.test/token
+            jwk-set-uri: http://kc.test/certs
+            user-name-attribute: preferred_username
+
+portal:
+  keycloak:
+    base-url: http://kc.test
+    realm: aws-portal
+    client-id: access-portal
+    client-secret: test
+    aws-sso-url-name: amazon-aws
+    admin-role: portal-admin
+  aws:
+    saml-provider-name: KeycloakPortalIDP
+    account-id: "123456789012"
+    role-cache-seconds: 60
