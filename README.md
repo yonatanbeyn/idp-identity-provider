@@ -1,320 +1,335 @@
-# Keycloak → AWS SAML Identity Provider Setup
+# AWS Access Portal (self-service, admin-approved)
 
-A complete, runnable setup that configures Keycloak as a SAML 2.0 Identity Provider
-for AWS IAM federation, with two demo users (one role vs. multiple roles).
+Keycloak is the SAML identity provider for AWS, and a Spring Boot portal handles who gets
+which role. The admin only creates IAM roles in AWS. Users sign up, request roles, and
+once the admin approves, they sign in to AWS and pick from every role they hold.
 
----
+The portal lives in [`access-portal/`](access-portal/). The original static demo (realm
+`aws-saml`, provider `KeycloakIDP`, users alice and bob) is still in the repository root
+and still works; see [Original static demo](#original-static-demo) at the end. The two
+setups use separate realms and separate IAM SAML providers, so they don't affect each
+other.
 
-## Architecture
+## How it works
 
 ```
-Browser / CLI
-     │
-     ▼ (SAML 2.0 Authn Request)
-┌─────────────┐        SAML Assertion        ┌─────────────────────────┐
-│  Keycloak   │ ───────────────────────────► │  AWS signin.aws.amazon  │
-│  (IdP)      │                              │  .com/saml              │
-│  port 8080  │                              └────────────┬────────────┘
-└─────────────┘                                           │ sts:AssumeRoleWithSAML
-                                                          ▼
-                                                 ┌────────────────┐
-                                                 │   AWS IAM      │
-                                                 │   Temporary    │
-                                                 │   Credentials  │
-                                                 └────────────────┘
+ user ──register/login (OIDC)──▶ Keycloak realm "aws-portal" ◀──service account── Portal (Spring Boot :8081)
+   │                                    │                                           │  ▲
+   │  "Sign in to AWS"                  │ SAML assertion with                       │  │ iam:ListRoles
+   └──────────────▶ /protocol/saml/clients/amazon-aws                               │  │ (roles trusting
+                                        │ Role = every approved "roleArn,providerArn"│  │  KeycloakPortalIDP)
+                                        ▼                                           ▼  │
+                               AWS sign-in → role picker                     Postgres (requests)  AWS IAM
 ```
 
----
+1. **Admin creates a role in AWS.** Its trust policy allows `sts:AssumeRoleWithSAML` from
+   `arn:aws:iam::<acct>:saml-provider/KeycloakPortalIDP`. Any role like that shows up in
+   the portal dropdown. No portal configuration is needed.
+2. **User self-registers** on the Keycloak login page, signs in to the portal, picks a
+   role from the dropdown, gives a reason and submits.
+3. **Admin** (anyone with the realm role `portal-admin`) approves or rejects the request
+   at `/admin`. Approving appends `roleArn,providerArn` to the user's `awsRoles` attribute
+   in Keycloak. Revoking removes it.
+4. **User clicks "Sign in to the AWS Console".** Keycloak runs IdP-initiated SSO and the
+   AWSRole mapper emits one `https://aws.amazon.com/SAML/Attributes/Role` value per
+   approved role. AWS shows its role picker when there is more than one. Changes apply at
+   the next AWS sign-in; the user doesn't need to sign out of the portal.
+
+Users can't grant themselves roles. `awsRoles` is an unmanaged attribute with the policy
+`ADMIN_EDIT`, so only the portal's service account can write it. That account holds only
+`view-users`, `manage-users` and `query-users`.
+
+## Flow in detail
+
+There are six parties:
+- **User:** the user's browser
+- **Admin:** the admin's browser
+- **Portal:** the Spring app on :8081
+- **Keycloak:** the `aws-portal` realm on :8080
+- **DB:** the portal's Postgres on :5433
+- **AWS:** IAM, the AWS sign-in page and STS
+
+### Big picture
+
+```
+                         ┌──────────────────────────────────────────────┐
+                         │            KEYCLOAK  (realm aws-portal)      │
+   ┌────────┐  login /   │  • login + Register pages, passwords, SSO    │   signed SAML      ┌──────────────┐
+   │  USER  │──register─▶│  • users + awsRoles attribute                │──assertion────────▶│     AWS      │
+   │browser │◀──────────▶│  • OIDC client  "access-portal"              │  (all approved     │ sign-in page │
+   └───┬────┘            │  • SAML client  "urn:amazon:webservices"     │   roles)           │ STS / IAM    │
+       │                 └───────▲───────────────────────▲──────────────┘                    └──────▲───────┘
+       │ request access          │ OIDC: who is this?    │ Admin API: write awsRoles                │
+       ▼                         │                       │ (on approve / revoke)                    │ iam:ListRoles
+   ┌──────────────────────────────┴───────────────────────┴───────┐                                 │ (dropdown)
+   │                  PORTAL  (Spring Boot :8081)                 │─────────────────────────────────┘
+   │  dropdown · requests · approve / reject / revoke             │
+   └───────────────▲──────────────────────────────┬───────────────┘
+                   │ approve / reject / revoke    │ store requests
+              ┌────┴────┐                    ┌────▼────┐
+              │  ADMIN  │                    │   DB    │
+              │ browser │                    │Postgres │
+              └─────────┘                    └─────────┘
+```
+
+### Phase 0: one-time setup (scripts)
+
+```
+ Operator            setup scripts               Keycloak                    AWS IAM
+    │ setup-portal-realm.sh │                        │                          │
+    │──────────────────────▶│ create realm, clients, │                          │
+    │                       │ mappers, portaladmin ─▶│                          │
+    │                       │◀── realm SAML metadata ┤                          │
+    │ setup-aws-provider.sh │                        │                          │
+    │──────────────────────▶│ create SAML provider KeycloakPortalIDP ──────────▶│
+    │                       │   (uploads that metadata = Keycloak's signing cert)
+```
+
+### Phase 1: the admin creates a role in AWS (the only thing the admin does in AWS)
+
+```
+ Admin                                                        AWS IAM
+   │  create role "PortalReadOnly"                               │
+   │  trust policy: Federated = KeycloakPortalIDP,               │
+   │                Action    = sts:AssumeRoleWithSAML  ────────▶│
+```
+
+### Phase 2: the user registers and signs in to the portal
+
+```
+ User                 Portal                  Keycloak
+  │ GET /               │                        │
+  │────────────────────▶│ not signed in          │
+  │◀── 302 to Keycloak ─┤                        │
+  │ login page → click Register, fill form ─────▶│ create user "genet"
+  │◀────────────── 302 back with code ───────────┤
+  │ GET /login/oauth2/code?code=… ──▶│           │
+  │                     │ exchange code ────────▶│
+  │                     │◀── ID token (sub, username, roles) ┤
+  │◀── "My access" page ┤                        │
+```
+
+The portal never sees the password. It only receives the token from Keycloak.
+
+### Phase 3: the user requests a role
+
+```
+ User                 Portal                    AWS IAM              DB
+  │ (page load)         │ iam:ListRoles ───────────▶│                  │
+  │                     │◀── roles; keep those whose trust policy      │
+  │                     │    names KeycloakPortalIDP                   │
+  │◀── dropdown: PortalReadOnly, PortalViewOnly                         │
+  │ submit PortalReadOnly + reason ──▶│                                 │
+  │                     │ INSERT request (PENDING) ───────────────────▶│
+  │◀── "Requested…" ────┤                                               │
+```
+
+### Phase 4: the admin approves
+
+```
+ Admin                Portal                    Keycloak                 DB
+  │ sign in (same OIDC flow; token has role portal-admin)                 │
+  │ GET /admin ────────▶│ SELECT pending ─────────────────────────────────▶│
+  │◀── pending list ────┤                                                  │
+  │ Approve #7 ────────▶│ re-check role still trusted (IAM)                │
+  │                     │ service-account token ──▶│                       │
+  │                     │ add to genet.awsRoles:   │                       │
+  │                     │ "arn:…:role/PortalReadOnly,                      │
+  │                     │  arn:…:saml-provider/KeycloakPortalIDP" ────────▶│ (user attribute)
+  │                     │ UPDATE request → APPROVED ──────────────────────▶│
+  │◀── "approved" ──────┤                                                  │
+```
+
+### Phase 5: the user signs in to AWS (the portal is not involved)
+
+```
+ User                       Keycloak                                  AWS
+  │ click "Sign in to the AWS Console"                                  │
+  │ GET /realms/aws-portal/protocol/saml/clients/amazon-aws             │
+  │────────────────────────▶│ SSO session still valid? (15 min idle / 8 h max)
+  │                         │   no → login page again
+  │                         │ build assertion:                          │
+  │                         │   RoleSessionName = genet                 │
+  │                         │   Role = every value in genet.awsRoles    │
+  │                         │ sign it with the realm key                │
+  │◀── auto-submit form ────┤                                           │
+  │ POST SAMLResponse to https://signin.aws.amazon.com/saml ───────────▶│
+  │                         │       verify signature against KeycloakPortalIDP cert
+  │                         │       1 role  → straight into the console │
+  │                         │       2+ roles → "Select a role" picker   │
+  │◀──────────── AWS Console as PortalReadOnly/genet (1 h session) ─────┤
+```
+
+### Phase 6: the admin revokes
+
+```
+ Admin                Portal                    Keycloak                 DB
+  │ Revoke #7 ─────────▶│ remove value from genet.awsRoles ──▶│         │
+  │                     │ UPDATE request → REVOKED ─────────────────────▶│
+  │
+  │ effect: the next assertion lacks that role → AWS refuses it.
+  │         An AWS session already open keeps working until its 1 h ends.
+```
+
+### Side path: promoting an admin
+
+```
+ Operator                    Keycloak
+   │ grant-portal-admin.sh dana   │
+   │─────────────────────────────▶│ add realm role portal-admin to dana
+   │                              │ (dana signs in again → token carries it → Admin link)
+```
+
+Keycloak is the only party AWS trusts. The portal only edits one Keycloak attribute
+(`awsRoles`), and Keycloak turns that attribute into the signed proof that AWS checks.
+
+## Run it
+
+Prerequisites: Docker, Java 21, Maven, the AWS CLI with IAM admin credentials.
+
+```bash
+# 1. Keycloak (root compose, unchanged) + the portal's database
+docker compose up -d                           # in the project root
+docker compose -f access-portal/docker-compose.yml up -d
+
+cd access-portal
+
+# 2. Keycloak realm, clients, mappers, first admin user (portaladmin).
+#    The password is one-time: Keycloak makes the admin choose a new one at first sign-in.
+PORTAL_ADMIN_PASSWORD='OneTime@1234' ./scripts/setup-portal-realm.sh
+
+# 3. Register the realm in AWS as SAML provider KeycloakPortalIDP
+./scripts/setup-aws-provider.sh
+
+# 4. Admin creates any roles to offer (or use the AWS console + aws/trust-policy.json)
+./scripts/admin-create-role.sh PortalReadOnly arn:aws:iam::aws:policy/ReadOnlyAccess \
+    --description "Read-only access"
+./scripts/admin-create-role.sh PortalViewOnly arn:aws:iam::aws:policy/job-function/ViewOnlyAccess \
+    --description "View resources and metadata only"
+
+# 5. Start the portal
+./run-portal.sh                                # → http://localhost:8081
+```
+
+Then:
+- Open http://localhost:8081, click **Register**, create a user and request a role.
+- In another browser or a private window, sign in as `portaladmin` with the one-time
+  password. Choose a new password when Keycloak asks, then approve the request at **Admin**.
+- Back as the user, click **Sign in to the AWS Console**.
+
+### End-to-end test
+
+```bash
+cd access-portal
+python3 -I scripts/e2e-test.py            # --keep leaves the test users in place
+```
+
+The script first checks that `portaladmin` is asked for a new password, without
+changing it. Then it registers a user and checks the dropdown and the 403 on `/admin`. The
+user requests both roles, and it checks that duplicate and untrusted requests are refused.
+A second registered user is made admin with `grant-portal-admin.sh` and approves. It
+checks that the SAML assertion carries both roles and that STS accepts each one. The
+admin revokes one role, and it checks that STS refuses it. Finally it removes the admin
+role again with `--revoke`. At the end it deletes its test users and their requests.
+It needs the `PortalReadOnly` and `PortalViewOnly` roles from step 4.
+
+### Start over
+
+```bash
+# stop ./run-portal.sh first (Ctrl-C)
+cd access-portal
+./scripts/teardown.sh        # asks first; --yes to skip the question
+```
+
+This removes the `aws-portal` realm, the portal database, the `KeycloakPortalIDP`
+provider, every IAM role that trusts it, and the generated files. The root demo
+(`aws-saml`, `KeycloakIDP`, `Keycloak*` roles) is not touched. Then repeat steps 1–5.
 
 ## Files
 
+All paths are under `access-portal/`.
+
+| Path | Purpose |
+|---|---|
+| `scripts/setup-portal-realm.sh` | Sets up the realm `aws-portal`: registration, `portal-admin` role, OIDC client + service account, AWS SAML client + mappers, admin user. Writes `.env` and `aws/keycloak-portal-idp-metadata.xml`. Safe to re-run. |
+| `scripts/setup-aws-provider.sh` | Creates or updates IAM SAML provider `KeycloakPortalIDP` and writes `aws/trust-policy.json`. Creates no roles. |
+| `scripts/admin-create-role.sh` | Optional helper: creates a role with the portal trust policy and attaches managed policies. |
+| `scripts/grant-portal-admin.sh` | `<username> [--revoke]`: gives an existing user the `portal-admin` role, or removes it. |
+| `scripts/teardown.sh` | Removes everything the portal created (see *Start over*). |
+| `scripts/e2e-test.py` | End-to-end test of the whole flow against the running stack and AWS. |
+| `run-portal.sh` | Loads `.env` and runs the Spring Boot app. |
+| `docker-compose.yml` | Postgres for the portal on port 5433. |
+| `src/main/java/.../aws/AwsRoleCatalog.java` | Lists IAM roles whose trust policy trusts the portal provider (cached for 60 s). |
+| `src/main/java/.../keycloak/KeycloakAdminClient.java` | Edits `awsRoles` with full read-modify-write, so other user attributes are kept. |
+| `src/main/java/.../request/AccessRequestService.java` | Request lifecycle: PENDING → APPROVED / REJECTED / CANCELLED, APPROVED → REVOKED. |
+
+## Configuration (env vars)
+
+| Variable | Default |
+|---|---|
+| `KEYCLOAK_URL` / `KEYCLOAK_REALM` | `http://localhost:8080` / `aws-portal` |
+| `PORTAL_CLIENT_SECRET` | from `.env` |
+| `PORTAL_DB_URL` / `PORTAL_DB_USER` / `PORTAL_DB_PASSWORD` | `jdbc:postgresql://localhost:5433/portal` / `portal` / `portal_password` |
+| `AWS_SAML_PROVIDER_NAME` | `KeycloakPortalIDP` |
+| `AWS_ACCOUNT_ID` | looked up with `sts:GetCallerIdentity` |
+| `AWS_PROFILE` etc. | standard AWS SDK credential chain. Needs `iam:ListRoles` and `sts:GetCallerIdentity`. |
+
+## Sessions
+
+| Layer | Default | Change with |
+|---|---|---|
+| Keycloak sign-in (SSO): how long "Sign in to AWS" works without a password | 15 min idle, 8 h max, no "remember me" | `SSO_IDLE_SECONDS`, `SSO_MAX_SECONDS`, then re-run `setup-portal-realm.sh` |
+| Portal web session | 15 min idle | `PORTAL_SESSION_TIMEOUT` (e.g. `20m`) |
+| AWS console/CLI session after picking a role | 1 h (role `MaxSessionDuration` 3600) | IAM role setting |
+| SAML assertion validity (in transit only) | 3 min | SAML client `saml.assertion.lifespan` |
+| Approved access | until revoked | Admin page |
+
+Revoking stops new AWS sign-ins at once. An AWS session that's already open lasts until
+its 1 h ends.
+
+## Notes
+
+- **Signing key changes:** if the `aws-portal` realm is recreated or its key rotated,
+  re-run `setup-portal-realm.sh` and then `setup-aws-provider.sh`. AWS checks the
+  assertion signature against the certificate in the metadata it holds.
+- **Becoming an admin:** registering never makes someone an admin. The person registers
+  normally, then run `./scripts/grant-portal-admin.sh <username>`, or assign `portal-admin`
+  in the Keycloak admin console (realm `aws-portal` → Users → Role mapping). Either way,
+  they must sign out of the portal and back in.
+- **Admin passwords:** any user can change their own password at
+  http://localhost:8080/realms/aws-portal/account (Account security → Signing in). The
+  Keycloak admin can reset it under Users → Credentials. Email reset is off (no mail server).
+  Set `PORTAL_ADMIN_TEMP_PASSWORD=false` for an unattended setup with a permanent first
+  password.
+- **A role removed in AWS** (or whose trust policy changed) drops out of the dropdown, and
+  pending requests for it can no longer be approved.
+- Not included yet: email notifications, time-limited access, approval by a second admin.
+
+## Original static demo
+
+This is the first, hard-coded version: one script creates two IAM roles and two users,
+and assigns the roles once. It uses realm `aws-saml`, IAM provider `KeycloakIDP` and
+roles `KeycloakReadOnly` / `KeycloakAdmin`.
+
 | File | Purpose |
-|------|---------|
-| `docker-compose.yml` | Keycloak 24 + PostgreSQL 16 |
-| `setup-keycloak.sh` | Creates realm, SAML client, users, roles |
-| `setup-aws.sh` | Registers SAML IdP in AWS IAM, creates IAM roles |
-| `verify-saml.sh` | Obtains SAML assertion and exchanges it for AWS credentials |
-
----
-
-## Prerequisites
-
-- Docker & Docker Compose
-- AWS CLI configured (`aws configure` or env vars)
-- `python3` (for JSON parsing and base64 decoding)
-- IAM permissions: `iam:CreateSAMLProvider`, `iam:CreateRole`, `iam:AttachRolePolicy`
-
----
-
-## Step-by-Step
-
-### 1. Start Keycloak
+|---|---|
+| `docker-compose.yml` | Keycloak 24.0.3 + PostgreSQL 16 (shared with the portal) |
+| `setup-keycloak.sh` | Realm `aws-saml`, SAML client, users alice (`Alice@1234!`) and bob (`Bob@1234!`) |
+| `setup-aws.sh` | IAM provider `KeycloakIDP`, roles `KeycloakReadOnly` and `KeycloakAdmin`; sets each user's `awsRoles` |
+| `verify-saml.sh` | Gets a SAML assertion for a user and exchanges it with STS |
+| `keycloak-idp-metadata.xml` | Realm metadata uploaded to AWS |
 
 ```bash
 docker compose up -d
-```
-
-Wait ~30 seconds for Keycloak to be healthy:
-
-```bash
-docker compose ps         # both containers should be "healthy"
-curl http://localhost:8080/health/ready
-```
-
-### 2. Configure Keycloak
-
-```bash
-chmod +x setup-keycloak.sh
 ./setup-keycloak.sh
-```
-
-This creates:
-
-| Object | Details |
-|--------|---------|
-| Realm | `aws-saml` |
-| SAML Client | `urn:amazon:webservices` |
-| Roles | `ADFS_ReadOnly`, `ADFS_Admin` |
-| User **alice** | password `Alice@1234!` → **1 role**: `ADFS_ReadOnly` |
-| User **bob** | password `Bob@1234!` → **2 roles**: `ADFS_ReadOnly` + `ADFS_Admin` |
-| Metadata | `./keycloak-idp-metadata.xml` |
-
-### 3. Register IdP in AWS
-
-```bash
-chmod +x setup-aws.sh
 ./setup-aws.sh
+./verify-saml.sh alice ADFS_ReadOnly      # bob: ADFS_ReadOnly or ADFS_Admin
 ```
 
-This creates:
+AWS Console sign-in: http://localhost:8080/realms/aws-saml/protocol/saml/clients/amazon-aws
 
-| Object | Details |
-|--------|---------|
-| SAML Provider | `arn:aws:iam::<account>:saml-provider/KeycloakIDP` |
-| IAM Role | `KeycloakReadOnly` — trust policy allows the IdP; attached `ReadOnlyAccess` |
-| IAM Role | `KeycloakAdmin` — trust policy allows the IdP; attached `AdministratorAccess` |
+The full original guide (troubleshooting, HTTPS, teardown) is in the repository history:
+`git show 9460a63:README.md`.
 
-The script also **updates the Keycloak role descriptions** with the real ARNs so that
-SAML assertions contain the correct `Role` attributes.
-
-### 4. Verify SAML Federation
-
-```bash
-chmod +x verify-saml.sh
-
-# alice — single role
-./verify-saml.sh alice ADFS_ReadOnly
-
-# bob — first role
-./verify-saml.sh bob ADFS_ReadOnly
-
-# bob — second role
-./verify-saml.sh bob ADFS_Admin
-```
-
-Each run:
-1. Authenticates to Keycloak
-2. Decodes the SAML assertion and prints roles/attributes
-3. Calls `sts:AssumeRoleWithSAML`
-4. Prints the temporary AWS credentials
-5. Calls `sts:GetCallerIdentity` to confirm the assumed role ARN
-
----
-
-## User → Role Mapping
-
-```
-alice  ──►  ADFS_ReadOnly  ──►  KeycloakReadOnly (ReadOnlyAccess)
-
-bob    ──►  ADFS_ReadOnly  ──►  KeycloakReadOnly (ReadOnlyAccess)
-       └──►  ADFS_Admin    ──►  KeycloakAdmin    (AdministratorAccess)
-```
-
-When bob logs in via the AWS Console SAML endpoint with multiple roles, AWS
-presents a **role selection screen** where he can choose which role to assume.
-
----
-
-## How SAML Attributes Work
-
-AWS requires two SAML attributes in the assertion:
-
-| SAML Attribute | Value |
-|----------------|-------|
-| `https://aws.amazon.com/SAML/Attributes/Role` | `<role-arn>,<idp-arn>` (one per role) |
-| `https://aws.amazon.com/SAML/Attributes/RoleSessionName` | The user's username |
-
-Keycloak's **Role Mapper** emits one `Role` attribute value per client role assigned
-to the user. The role's **description** field holds the `<role-arn>,<idp-arn>` string.
-
----
-
-## Keycloak URLs
-
-| URL | Purpose |
-|-----|---------|
-| `http://localhost:8080` | Keycloak home |
-| `http://localhost:8080/admin` | Admin console (admin / admin_password) |
-| `http://localhost:8080/realms/aws-saml` | The aws-saml realm |
-| `http://localhost:8080/realms/aws-saml/account` | User account page |
-
----
-
-## Browser-Based Login (AWS Console)
-
-AWS IAM SAML federation is **IdP-initiated only** — the user always starts at Keycloak.
-`https://signin.aws.amazon.com/saml` is the **ACS (Assertion Consumer Service)** endpoint where
-Keycloak POSTs the signed assertion; opening it directly in a browser returns an error because
-AWS has no way to know which of the thousands of registered SAML providers to redirect you to.
-
-**Entry URL:**
-
-```
-http://localhost:8080/realms/aws-saml/protocol/saml/clients/amazon-aws
-```
-
-> The path uses the SSO name `amazon-aws`, **not** the client ID `urn:amazon:webservices` — using the client ID returns "Client not found".
-
-### Login credentials
-
-| User | Password | Result |
-|------|----------|--------|
-| `alice` | `Alice@1234!` | Lands directly in AWS Console (single role: ReadOnly) |
-| `bob` | `Bob@1234!` | Sees a **role picker** — chooses ReadOnly or Admin |
-
-### Why bob gets a role picker
-
-His SAML assertion contains two `Role` attribute values:
-
-```xml
-<saml:Attribute Name="https://aws.amazon.com/SAML/Attributes/Role">
-  <saml:AttributeValue>
-    arn:aws:iam::<ACCOUNT_ID>:role/KeycloakReadOnly,arn:aws:iam::<ACCOUNT_ID>:saml-provider/KeycloakIDP
-  </saml:AttributeValue>
-  <saml:AttributeValue>
-    arn:aws:iam::<ACCOUNT_ID>:role/KeycloakAdmin,arn:aws:iam::<ACCOUNT_ID>:saml-provider/KeycloakIDP
-  </saml:AttributeValue>
-</saml:Attribute>
-<saml:Attribute Name="https://aws.amazon.com/SAML/Attributes/RoleSessionName">
-  <saml:AttributeValue>bob</saml:AttributeValue>
-</saml:Attribute>
-```
-
-Alice has only one `AttributeValue` under `Role` — AWS skips the picker and assumes it directly.
-
----
-
-## Teardown
-
-```bash
-# Stop and remove containers + volume
-docker compose down -v
-
-# Remove AWS resources
-aws iam detach-role-policy --role-name KeycloakReadOnly --policy-arn arn:aws:iam::aws:policy/ReadOnlyAccess
-aws iam detach-role-policy --role-name KeycloakAdmin    --policy-arn arn:aws:iam::aws:policy/AdministratorAccess
-aws iam delete-role --role-name KeycloakReadOnly
-aws iam delete-role --role-name KeycloakAdmin
-aws iam delete-saml-provider --saml-provider-arn arn:aws:iam::<ACCOUNT_ID>:saml-provider/KeycloakIDP
-```
-
----
-
-## Admin Console
-
-| URL | Credentials |
-|-----|-------------|
-| `http://localhost:8080/admin` | `admin` / `admin_password` |
-
-After login, switch to the **`aws-saml`** realm from the top-left dropdown.
-
-### "HTTPS required" error
-
-Keycloak sets `sslRequired=ALL` if you ever access it via a non-localhost URL.
-Fix it with the admin CLI from inside the container:
-
-```bash
-# Authenticate
-docker exec keycloak /opt/keycloak/bin/kcadm.sh config credentials \
-  --server http://localhost:8080 \
-  --realm master \
-  --user admin \
-  --password admin_password
-
-# Disable HTTPS requirement on both realms
-docker exec keycloak /opt/keycloak/bin/kcadm.sh update realms/master   -s sslRequired=NONE
-docker exec keycloak /opt/keycloak/bin/kcadm.sh update realms/aws-saml -s sslRequired=NONE
-```
-
-Refresh the browser — the admin console will load over HTTP.
-
----
-
-### Enabling HTTPS (optional)
-
-To serve Keycloak over HTTPS with a self-signed certificate:
-
-**1. Generate a self-signed cert:**
-
-```bash
-mkdir -p certs
-openssl req -x509 -newkey rsa:4096 -days 365 -nodes \
-  -keyout certs/tls.key \
-  -out    certs/tls.crt \
-  -subj "/CN=localhost"
-```
-
-**2. Update `docker-compose.yml`** — mount the cert and switch to HTTPS mode:
-
-```yaml
-services:
-  keycloak:
-    environment:
-      KC_HTTPS_CERTIFICATE_FILE: /opt/keycloak/certs/tls.crt
-      KC_HTTPS_CERTIFICATE_KEY_FILE: /opt/keycloak/certs/tls.key
-      KC_HTTP_ENABLED: "true"          # keep HTTP on 8080 for health checks
-      KC_HTTPS_PORT: "8443"
-    ports:
-      - "8080:8080"
-      - "8443:8443"
-    volumes:
-      - ./certs/tls.crt:/opt/keycloak/certs/tls.crt:ro
-      - ./certs/tls.key:/opt/keycloak/certs/tls.key:ro
-```
-
-**3. Restart:**
-
-```bash
-docker compose up -d --force-recreate keycloak
-```
-
-**4. Re-enable SSL requirement on the realm:**
-
-```bash
-docker exec keycloak /opt/keycloak/bin/kcadm.sh config credentials \
-  --server http://localhost:8080 --realm master \
-  --user admin --password admin_password
-
-docker exec keycloak /opt/keycloak/bin/kcadm.sh update realms/master   -s sslRequired=EXTERNAL
-docker exec keycloak /opt/keycloak/bin/kcadm.sh update realms/aws-saml -s sslRequired=EXTERNAL
-```
-
-Admin console is now at **`https://localhost:8443/admin`** (accept the self-signed cert warning).
-
-> **`sslRequired` values:**
-> - `NONE` — HTTP allowed everywhere (dev only)
-> - `EXTERNAL` — HTTPS required for non-localhost requests (recommended)
-> - `ALL` — HTTPS required for all requests including localhost
-
----
-
-## Troubleshooting
-
-| Problem | Fix |
-|---------|-----|
-| Keycloak not starting | `docker compose logs keycloak` — wait for "Running the server" |
-| "HTTPS required" on admin page | Run the `kcadm.sh` commands above to set `sslRequired=NONE` |
-| `sts:AssumeRoleWithSAML` fails with `InvalidIdentityToken` | Ensure role description ARNs match exactly |
-| AWS says "Role not authorized for SAML" | Check trust policy `SAML:aud` condition equals `https://signin.aws.amazon.com/saml` |
-| verify-saml.sh can't extract SAMLResponse | Use browser DevTools (see manual method in script output) |
-| Multiple roles but no role picker | Set `saml.multivalued.roles=false` in client config and ensure multiple attribute values |
+The `cassandra-kerberos/` and `kerberos-idp/` folders are separate setups with their own
+READMEs.
