@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html xmlns:th="http://www.thymeleaf.org">
+<head th:replace="~{fragments :: head('My access')}"></head>
+<body>
+<header th:replace="~{fragments :: nav}"></header>
+<main>
+  <div th:replace="~{fragments :: flash}"></div>
+
+  <section class="card">
+    <h2>Sign in to AWS</h2>
+    <div th:if="${approved.isEmpty()}">
+      <p class="muted">You don't have any approved AWS roles yet. Request one below.</p>
+    </div>
+    <div th:unless="${approved.isEmpty()}">
+      <p>You can assume these roles. AWS shows a role picker when you have more than one.</p>
+      <ul class="roles">
+        <li th:each="r : ${approved}">
+          <strong th:text="${r.roleName}">Role</strong>
+          <code th:text="${r.roleArn}">arn</code>
+        </li>
+      </ul>
+      <a class="button primary" th:href="${awsLoginUrl}">Sign in to the AWS Console →</a>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>Request access</h2>
+    <form th:action="@{/requests}" method="post" th:if="${!availableRoles.isEmpty()}">
+      <label for="roleArn">AWS role</label>
+      <select id="roleArn" name="roleArn" required>
+        <option value="" disabled selected>Choose a role…</option>
+        <option th:each="role : ${availableRoles}" th:value="${role.arn}"
+                th:text="${role.description != null and !role.description.isBlank()} ? ${role.name + ' — ' + role.description} : ${role.name}">Role</option>
+      </select>
+      <label for="justification">Reason</label>
+      <textarea id="justification" name="justification" rows="3" maxlength="1000" required
+                placeholder="What do you need this access for?"></textarea>
+      <button type="submit" class="button primary">Submit request</button>
+    </form>
+    <p class="muted" th:if="${availableRoles.isEmpty()}">There are no other roles you can request.</p>
+  </section>
+
+  <section class="card">
+    <h2>My requests</h2>
+    <p class="muted" th:if="${requests.isEmpty()}">You haven't made any requests yet.</p>
+    <table th:unless="${requests.isEmpty()}">
+      <thead><tr><th>#</th><th>Role</th><th>Status</th><th>Requested</th><th>Decision</th><th></th></tr></thead>
+      <tbody>
+      <tr th:each="r : ${requests}">
+        <td th:text="${r.id}">1</td>
+        <td th:text="${r.roleName}">Role</td>
+        <td><span th:replace="~{fragments :: status(${r.status.name()})}"></span></td>
+        <td th:text="${@fmt.at(r.createdAt)}">date</td>
+        <td>
+          <span th:if="${r.decidedBy}" th:text="${r.decidedBy}">admin</span>
+          <span class="muted" th:if="${r.decisionNote}" th:text="'— ' + ${r.decisionNote}">note</span>
+        </td>
+        <td>
+          <form th:if="${r.status.name() == 'PENDING'}" th:action="@{/requests/{id}/cancel(id=${r.id})}" method="post" class="inline">
+            <button type="submit" class="link">Cancel</button>
+          </form>
+        </td>
+      </tr>
+      </tbody>
+    </table>
+  </section>
+</main>
+</body>
+</html>

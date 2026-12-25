@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html xmlns:th="http://www.thymeleaf.org">
+<head th:replace="~{fragments :: head('Admin')}"></head>
+<body>
+<header th:replace="~{fragments :: nav}"></header>
+<main>
+  <div th:replace="~{fragments :: flash}"></div>
+
+  <section class="card">
+    <h2>Pending requests <span class="count" th:text="${pending.size()}">0</span></h2>
+    <p class="muted" th:if="${pending.isEmpty()}">Nothing waiting for review.</p>
+    <table th:unless="${pending.isEmpty()}">
+      <thead><tr><th>#</th><th>User</th><th>Role</th><th>Reason</th><th>Requested</th><th>Decision</th></tr></thead>
+      <tbody>
+      <tr th:each="r : ${pending}">
+        <td th:text="${r.id}">1</td>
+        <td><strong th:text="${r.username}">user</strong><br><span class="muted" th:text="${r.email}">email</span></td>
+        <td th:text="${r.roleName}">Role</td>
+        <td th:text="${r.justification}">reason</td>
+        <td th:text="${@fmt.at(r.createdAt)}">date</td>
+        <td>
+          <form th:action="@{/admin/requests/{id}/approve(id=${r.id})}" method="post" class="decide">
+            <input type="text" name="note" placeholder="Note (optional)" maxlength="1000">
+            <button type="submit" class="button primary" th:formaction="@{/admin/requests/{id}/approve(id=${r.id})}">Approve</button>
+            <button type="submit" class="button danger" th:formaction="@{/admin/requests/{id}/reject(id=${r.id})}">Reject</button>
+          </form>
+        </td>
+      </tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section class="card">
+    <h2>Active access <span class="count" th:text="${approved.size()}">0</span></h2>
+    <p class="muted" th:if="${approved.isEmpty()}">No one has approved access yet.</p>
+    <table th:unless="${approved.isEmpty()}">
+      <thead><tr><th>#</th><th>User</th><th>Role</th><th>Approved</th><th></th></tr></thead>
+      <tbody>
+      <tr th:each="r : ${approved}">
+        <td th:text="${r.id}">1</td>
+        <td th:text="${r.username}">user</td>
+        <td th:text="${r.roleName}">Role</td>
+        <td><span th:text="${r.decidedBy}">admin</span>, <span th:text="${@fmt.at(r.decidedAt)}">date</span></td>
+        <td>
+          <form th:action="@{/admin/requests/{id}/revoke(id=${r.id})}" method="post" class="decide">
+            <input type="text" name="note" placeholder="Reason (optional)" maxlength="1000">
+            <button type="submit" class="button danger">Revoke</button>
+          </form>
+        </td>
+      </tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section class="card">
+    <h2>Requestable AWS roles</h2>
+    <p class="muted">These are the IAM roles whose trust policy trusts
+      <code th:text="${providerArn}">provider</code>. To offer a new role, create it in AWS with that trust policy.</p>
+    <ul class="roles" th:if="${roles != null}">
+      <li th:each="role : ${roles}">
+        <strong th:text="${role.name}">Role</strong>
+        <code th:text="${role.arn}">arn</code>
+      </li>
+    </ul>
+    <form th:action="@{/admin/roles/refresh}" method="post" class="inline">
+      <button type="submit" class="button">Refresh from AWS</button>
+    </form>
+  </section>
+
+  <section class="card">
+    <h2>Recent decisions</h2>
+    <p class="muted" th:if="${history.isEmpty()}">No rejected, revoked or cancelled requests yet.</p>
+    <table th:unless="${history.isEmpty()}">
+      <thead><tr><th>#</th><th>User</th><th>Role</th><th>Status</th><th>By</th><th>When</th><th>Note</th></tr></thead>
+      <tbody>
+      <tr th:each="r : ${history}">
+        <td th:text="${r.id}">1</td>
+        <td th:text="${r.username}">user</td>
+        <td th:text="${r.roleName}">Role</td>
+        <td><span th:replace="~{fragments :: status(${r.status.name()})}"></span></td>
+        <td th:text="${r.decidedBy}">admin</td>
+        <td th:text="${@fmt.at(r.decidedAt)}">date</td>
+        <td th:text="${r.decisionNote}">note</td>
+      </tr>
+      </tbody>
+    </table>
+  </section>
+</main>
+</body>
+</html>
